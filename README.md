@@ -50,7 +50,7 @@ F5 or Ctrl+R reads this PC; Ctrl+O opens; Ctrl+E exports JSON; Ctrl+1–5 change
 
 ## Privacy
 
-Runs offline without elevation. The read-only local query uses Windows `wevtutil`. History stays in memory unless exported. JSON includes UTC times, event and activity identifiers, timings, names, publishers and versions; computer names and executable path fields are excluded. Treat these files as private. Local appearance preferences live under `%LOCALAPPDATA%\Rusty\Boot.WinUI`.
+Boot analysis runs offline without elevation. The read-only local query uses Windows `wevtutil`. History stays in memory unless exported. JSON includes UTC times, event and activity identifiers, timings, names, publishers and versions; computer names and executable path fields are excluded. Treat these files as private. Local appearance preferences live under `%LOCALAPPDATA%\Rusty\Boot.WinUI`.
 
 ## Troubleshooting
 
@@ -59,6 +59,13 @@ If access is blocked or the channel is empty, open an earlier report. Check Even
 ## Limitations
 
 Windows 10 or 11 must retain the relevant events. Channel policy, log rotation, updates, Fast Startup and missing fields affect coverage. Timestamps are UTC. Windows may not log every start or delay, and an association is not proof of causation. Grouping by item type and name can combine different installations.
+
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
 
 ## Worksets and offline guide
 
