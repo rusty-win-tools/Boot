@@ -22,34 +22,101 @@ public sealed partial class MainWindow
         return box;
     }
 
-    private static StackPanel Line(params UIElement[] children)
+    private static TextBlock Note(string text)
     {
-        var box = Stack(children);
-        box.Orientation = Orientation.Horizontal;
-        return box;
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
+        note.IsTextSelectionEnabled = true;
+        return note;
     }
 
-    private static Grid Columns(params FrameworkElement[] items)
+    private static TextBlock TitleText(string text)
     {
-        var grid = new Grid { ColumnSpacing = 12 };
-        foreach (var item in items)
+        var heading = Heading(text);
+        heading.TextWrapping = TextWrapping.Wrap;
+        heading.TextTrimming = TextTrimming.None;
+        heading.IsTextSelectionEnabled = true;
+        return heading;
+    }
+
+    private static StackPanel Facts(params (string Name, string Value)[] readings)
+    {
+        var panel = new StackPanel { Spacing = 5 };
+        foreach (var (name, value) in readings)
         {
-            Grid.SetColumn(item, grid.ColumnDefinitions.Count);
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.Children.Add(item);
+            var field = RustyUi.Cell(value, true);
+            field.TextWrapping = TextWrapping.Wrap;
+            field.TextTrimming = TextTrimming.None;
+            field.IsTextSelectionEnabled = true;
+            panel.Children.Add(RustyUi.Cells((Note(name), 1.2), (field, 1)));
         }
-        return grid;
+        return panel;
     }
 
-    private static Grid Panel(FrameworkElement controls, FrameworkElement body)
+    private static Grid DurationBar(string name, JsonElement time, double peak)
     {
-        var grid = new Grid { RowSpacing = 12 };
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition());
-        Grid.SetRow(body, 1);
-        grid.Children.Add(controls);
-        grid.Children.Add(body);
-        return grid;
+        var meter = new ProgressBar { Maximum = Math.Max(1, peak), Value = Number(time) ?? 0,
+            VerticalAlignment = VerticalAlignment.Center, Visibility = ShowIf(Number(time).HasValue) };
+        AutomationProperties.SetName(meter, $"{name}: {Millis(time)}");
+        return RustyUi.Cells((Note(name), 1.4), (meter, 1), (RustyUi.Cell(Millis(time), true), 1.1));
+    }
+
+    private sealed record Column(string Name, double Weight, bool Numeric = true);
+
+    // Build cells only for realized containers; imports can contain thousands of events.
+    private sealed partial class TimingList : ListView
+    {
+        private sealed record Entry(string[] Fields);
+        private readonly Column[] columns;
+        public Grid Labels { get; }
+
+        public TimingList(string name, params Column[] columns)
+        {
+            this.columns = columns;
+            ItemContainerStyle = StyleFor("ResultItem");
+            MaxHeight = 360;
+            AutomationProperties.SetName(this, name);
+            Labels = Cells(columns.Select(c => c.Name).ToArray(), true);
+            Labels.Margin = new Thickness(12, 0, 14, 0);
+        }
+
+        public void Fill(IEnumerable<string[]> rows) => ItemsSource = rows.Select(fields => new Entry(fields)).ToArray();
+
+        private Grid Cells(string[] values, bool header) => RustyUi.Cells(columns.Select((column, i) =>
+        {
+            var field = RustyUi.Cell(values[i], column.Numeric, header);
+            field.TextWrapping = TextWrapping.Wrap;
+            field.MaxLines = 2;
+            return ((FrameworkElement)field, column.Weight);
+        }).ToArray());
+
+        protected override void PrepareContainerForItemOverride(DependencyObject element, object item)
+        {
+            base.PrepareContainerForItemOverride(element, item);
+            if (element is not ListViewItem container || item is not Entry row) return;
+            container.Content = Cells(row.Fields, false);
+            string text = string.Join("   •   ", columns.Select((c, i) => $"{c.Name}: {row.Fields[i]}"));
+            AutomationProperties.SetName(container, text);
+            ToolTipService.SetToolTip(container, text);
+        }
+    }
+
+    private static (ScrollViewer Page, Grid Panes) Workspace(FrameworkElement tools, TimingList list, ScrollViewer details,
+        FrameworkElement empty, double weight = 1.05)
+    {
+        var panes = RustyUi.Pair(Card(Stack(list.Labels, list)), details, 810, weight);
+        var page = new ScrollViewer { Content = Stack(tools, empty, panes) };
+        void Fit()
+        {
+            double room = Math.Clamp(page.ActualHeight - tools.ActualHeight - 12, 310, 960);
+            list.MaxHeight = room - 64;
+            details.MaxHeight = panes.ActualWidth >= 810 ? room : double.PositiveInfinity;
+        }
+        page.SizeChanged += (_, _) => Fit();
+        tools.SizeChanged += (_, _) => Fit();
+        panes.SizeChanged += (_, _) => Fit();
+        return (page, panes);
     }
 
     private static TextBlock Body(string text) => new()
@@ -75,13 +142,17 @@ public sealed partial class MainWindow
 
     private void BuildPages()
     {
-        var report = Stack(Card(Stack(Heading("What slowed down your startup?"),
-            Body("Read up to 1,500 recent Diagnostics-Performance events on this PC, or open or drop one Boot JSON export or event XML file from one computer."),
-            Body("This is an on-demand, read-only query. No tracing or service is installed. For imports, choose XML rather than EVTX (24 MiB and 5,000 relevant events maximum)."))));
+        var report = Stack(RustyUi.Empty("\uE81C", "Inspect startup timings",
+            "Read this PC’s Diagnostics-Performance log, or open or drop a Boot JSON export or event XML file from one computer."),
+            RustyUi.Pair(
+                RustyUi.Inset(Stack(Heading("On this PC"), Body("Read up to 1,500 recent events on demand. No tracing or service is installed."))),
+                RustyUi.Inset(Stack(Heading("Saved reports"), Body("Use XML rather than EVTX. Imports are limited to 24 MiB and 5,000 relevant events."))), 620));
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
-        var status = Body("No report loaded.");
+        var status = Note("");
+        status.Visibility = Visibility.Collapsed;
         var coverage = Body("Open a report or read this PC to see event coverage.");
-        var commands = Line();
+        var commands = RustyUi.Toolbar();
+        var overview = new ScrollViewer();
         bool unsaved = false, stopping = false;
         var cancel = ActionButton("Cancel read", async () =>
         {
@@ -101,7 +172,7 @@ public sealed partial class MainWindow
         };
         var json = ActionButton("Export JSON…", () => Export("json"));
         var csv = ActionButton("Timings CSV…", () => Export("csv"));
-        var export = Line(json, csv);
+        var export = RustyUi.Toolbar(json, csv);
         export.Visibility = Visibility.Collapsed;
         commands.Children.Add(ActionButton("Read this PC", () => Load(true), true));
         commands.Children.Add(ActionButton("Open…", () => Load(false)));
@@ -121,7 +192,8 @@ public sealed partial class MainWindow
                 }
                 if (unsaved && !await Discard()) return;
                 if (local) GoTo(0);
-                progress.Visibility = Visibility.Visible;
+                overview.ChangeView(null, 0, null);
+                progress.Visibility = status.Visibility = Visibility.Visible;
                 status.Text = local ? "Reading Diagnostics-Performance events 100–103…" : "Matching startup events…";
                 var data = await CallAsync(new { op = local ? "read" : "open", inputs });
                 while (data.TryGetProperty("phase", out var phase))
@@ -162,6 +234,7 @@ public sealed partial class MainWindow
             finally
             {
                 progress.Visibility = cancel.Visibility = Visibility.Collapsed;
+                status.Visibility = ShowIf(status.Text.Length > 0);
                 stopping = false;
                 commands.Visibility = Visibility.Visible;
             }
@@ -186,16 +259,19 @@ public sealed partial class MainWindow
             finally { commands.Visibility = Visibility.Visible; }
         }
 
-        AddPage("Overview", "\uE9D2", new ScrollViewer { Content = Stack(status, progress, cancel, report) }, commands: commands);
+        overview.Content = Stack(status, progress, cancel, report);
+        AddPage("Overview", "\uE9D2", overview, commands: commands);
         AddBrowser(false);
         AddComparison();
         AddBrowser(true);
         AddPage("Guide", "\uE946", new ScrollViewer { Content = Stack(
             Card(Stack(Heading("Event coverage"), coverage)),
-            Card(Stack(Heading("Compare similar startups"), Body("Event 100 measures startup, not firmware time. Main path reaches the desktop; post-boot includes activity after sign-in. Fast Startup, updates and the work you begin right away can affect the results. Subphases overlap."))),
-            Card(Stack(Heading("Linking delays"), Body("An app (101), driver (102) or service (103) needs a unique activity ID, an incident near the boot start, or a unique matching startup window. Log time alone cannot link a delay. Extra time is not guaranteed time saved."))),
-            Card(Stack(Heading("Open and save"), Body("Import one PC’s XML or Boot JSON, not an EVTX file. JSON retains identifiers, names, versions and UTC times. CSV includes all startup timings in milliseconds, with blanks for missing values."))),
-            Caption("F5 or Ctrl+R read this PC   •   Ctrl+O open   •   Ctrl+E export JSON   •   Ctrl+F search   •   Ctrl+1–5 switch views")) });
+            RustyUi.Pair(
+                Card(Stack(Heading("Compare similar startups"), Body("Event 100 measures startup, not firmware time. Main path reaches the desktop; post-boot includes activity after sign-in. Fast Startup, updates and the work you begin right away can affect the results. Subphases overlap."),
+                    Heading("Linking delays"), Body("An app (101), driver (102) or service (103) needs a unique activity ID, an incident near the boot start, or a unique matching startup window. Log time alone cannot link a delay. Extra time is not guaranteed time saved."))),
+                Card(Stack(Heading("Open and save"), Body("Import one PC’s XML or Boot JSON, not an EVTX file. JSON retains identifiers, names, versions and UTC times. CSV includes all startup timings in milliseconds, with blanks for missing values."),
+                    Heading("Keyboard shortcuts"), Facts(("Read this PC", "F5 or Ctrl+R"), ("Open", "Ctrl+O"),
+                        ("Export JSON", "Ctrl+E"), ("Search", "Ctrl+F"), ("Switch views", "Ctrl+1–5")))), 680)) });
         async void ReadPc() => await GuardAsync(() => Load(true));
         AddAccelerator(VirtualKey.F5, VirtualKeyModifiers.None, ReadPc);
         AddAccelerator(VirtualKey.R, VirtualKeyModifiers.Control, ReadPc);
@@ -243,30 +319,30 @@ public sealed partial class MainWindow
         if (_boots.Length > 0)
         {
             var latest = _boots[^1];
-            Border Tile(string label, string field, string hint) => Card(Stack(Caption(label),
-                new TextBlock { Text = Seconds(latest.GetProperty(field)), FontSize = 26 }, Body(hint)));
-            report.Children.Add(Columns(Tile("Latest total", "total", "Windows event 100"),
-                Tile("Main path", "main", "Reaching the desktop"), Tile("Post-boot", "post", "Settling after sign-in")));
+            Border Tile(string label, string field, string hint) => RustyUi.Metric(label, Seconds(latest.GetProperty(field)), hint);
+            report.Children.Add(RustyUi.Tiles(new[] { Tile("Latest total", "total", "Windows event 100"),
+                Tile("Main path", "main", "Reaching the desktop"), Tile("Post-boot", "post", "Settling after sign-in") }, 190, 3));
             var delta = data.GetProperty("change");
             var prior = Number(delta) != null
                 ? $"{Change(delta)} compared with the prior median of {Seconds(data.GetProperty("prior"))} ({data.GetProperty("measured")} measured among the previous five starts)."
                 : "The latest total and at least one prior total are needed for a comparison.";
-            string flags = (Yes(latest.GetProperty("logged")) ? "   •   Log time only" : "") +
-                (Yes(latest.GetProperty("flagged")) ? "   •   Windows flagged degradation" : "") +
-                (Yes(latest.GetProperty("installed")) ? "   •   After installation" : "");
-            var latestCard = Stack(Heading($"{latest.GetProperty("time")} UTC"), Body(prior + flags));
+            var latestCard = Stack(TitleText($"{latest.GetProperty("time")} UTC"), Body(prior));
+            var flags = RustyUi.Toolbar();
+            if (Yes(latest.GetProperty("logged"))) flags.Children.Add(RustyUi.Badge("Log time only"));
+            if (Yes(latest.GetProperty("flagged"))) flags.Children.Add(RustyUi.Badge("Windows flagged degradation"));
+            if (Yes(latest.GetProperty("installed"))) flags.Children.Add(RustyUi.Badge("After installation"));
+            if (flags.Children.Count > 0) latestCard.Children.Add(flags);
             if (Number(latest.GetProperty("main")) is double main && Number(latest.GetProperty("post")) is double post)
-                latestCard.Children.Add(Body(post > main ? "Settling took longer than the main path. Look for recurring startup delays." :
+                latestCard.Children.Add(Note(post > main ? "Settling took longer than the main path. Look for recurring startup delays." :
                     "The main path took at least as long as settling. Compare initialization and sign-in timings before attributing the delay."));
-            latestCard.Children.Add(Line(ActionButton("Inspect latest", () => InspectBoot(_boots.Length - 1)), ActionButton("Startup impact", () =>
+            latestCard.Children.Add(RustyUi.Toolbar(ActionButton("Inspect latest", () => InspectBoot(_boots.Length - 1), true), ActionButton("Startup impact", () =>
             {
                 GoTo(3);
                 return Task.CompletedTask;
             })));
-            report.Children.Add(Card(latestCard));
             var series = Choose("Recent startups", "Total time", "Main path", "Post-boot", "Main path + post-boot");
-            var chart = new Grid { Height = 92, ColumnSpacing = 3 };
-            var legend = Body("");
+            var chart = new Grid { Height = 118, ColumnSpacing = 2 };
+            var legend = Note("");
             void Draw()
             {
                 if (series.SelectedIndex < 0) return;
@@ -284,7 +360,7 @@ public sealed partial class MainWindow
                     bar.Spacing = 0;
                     void Segment(double value, double opacity) => bar.Children.Add(new Border
                     {
-                        Height = Math.Max(1, 88 * value / Math.Max(peak, 1)),
+                        Height = Math.Max(1, 112 * value / Math.Max(peak, 1)),
                         Background = (Brush)Application.Current.Resources["PreviewAccent"], Opacity = opacity
                     });
                     if (Value(entry) is null) Segment(0, .25);
@@ -313,17 +389,19 @@ public sealed partial class MainWindow
             }
             series.SelectionChanged += (_, _) => Draw();
             Draw();
-            report.Children.Add(Card(Stack(series, chart, legend)));
+            report.Children.Add(RustyUi.Pair(Card(latestCard), Card(Stack(series, chart, legend)), 775, .82));
         }
         else
         {
-            report.Children.Add(Card(Stack(Heading("No event 100 timings"), Body("Only startup delays were reported. Windows may not retain every startup."),
-                ActionButton("Review startup impact", () => { GoTo(3); return Task.CompletedTask; }))));
+            report.Children.Add(RustyUi.Empty("\uE81C", "No event 100 timings",
+                "Only startup delays were reported. Windows may not retain every startup."));
+            report.Children.Add(ActionButton("Review startup impact", () => { GoTo(3); return Task.CompletedTask; }));
         }
-        report.Children.Add(Card(Stack(Heading("Report coverage"),
-            Body($"{data.GetProperty("skipped")} skipped records   •   {data.GetProperty("unlinked")} observations without a unique startup match" +
-                (Yes(data.GetProperty("limited")) ? "\nThe live query reached its event limit. Older starts may not be included." : "")),
-            Body("History stays in memory until replaced or closed. JSON includes times, event identifiers, names, publishers and versions. CSV contains boot timings in milliseconds; blanks mean unavailable."))));
+        var counts = Facts(("Skipped records", data.GetProperty("skipped").ToString()),
+            ("Unmatched observations", data.GetProperty("unlinked").ToString()));
+        if (Yes(data.GetProperty("limited"))) counts.Children.Add(Note("The query reached its event limit. Older starts may be missing."));
+        report.Children.Add(Card(RustyUi.Pair(Stack(Heading("Report coverage"), counts),
+            Stack(Heading("Save history"), Note("Readings stay in memory until replaced or closed. JSON includes times, event identifiers, names, publishers and versions. CSV contains boot timings in milliseconds; blanks mean unavailable.")), 620)));
     }
 
     private void AddBrowser(bool impact)
@@ -335,15 +413,16 @@ public sealed partial class MainWindow
         var order = impact ? Choose("Order", "Peak extra time", "Most frequent")
             : Choose("Order", "Newest", "Slowest total", "Longest main", "Longest post-boot");
         var recurring = new CheckBox { Content = "Multiple boots", Visibility = ShowIf(impact) };
-        var list = new ListView();
         string title = impact ? "Startup impact" : "History";
-        AutomationProperties.SetName(list, title);
+        var list = impact
+            ? new TimingList(title, new("Item", 1.65, false), new("Kind", .85, false), new("Starts", .68), new("Peak extra", 1.05))
+            : new TimingList(title, new("Startup · UTC", 1.95, false), new("Boot #", .8), new("Total", 1));
         var detail = new ScrollViewer();
-        var message = Body("");
+        var message = Note("");
         var clear = new Button { Content = "Clear filters" };
-        var tools = Stack(Columns(filter, kind, order), Row(recurring, message, clear));
-        var panes = Columns(list, detail);
-        var page = Panel(tools, panes);
+        var tools = Card(Stack(RustyUi.Tiles(new FrameworkElement[] { filter, kind, order }, 190, 3), Row(recurring, message, clear)));
+        var empty = Stack();
+        var (page, panes) = Workspace(tools, list, detail, empty);
         JsonElement[] current = [];
         int version = 0;
         bool resetting = false;
@@ -375,18 +454,29 @@ public sealed partial class MainWindow
                     Number(b.GetProperty(new[] { "", "total", "main", "post" }[order.SelectedIndex])))).ToArray();
             }
             detail.Content = null;
-            list.ItemsSource = current.Select(row => impact
-                ? $"{Seconds(row.GetProperty("peak"))}    {row.GetProperty("name")}   •   {row.GetProperty("kind")}"
-                : BootTitle(row)).ToArray();
-            message.Text = _reportVersion == 0 ? "Open or read a report on Overview first." :
-                current.Length == 0 ? "No matching events. Try resetting the filters." :
-                impact ? $"{current.Length} items   •   Peak extra time does not equal time you can save." :
-                $"{current.Length} starts   •   UTC   •   Compare similar restarts and sign-ins.";
+            list.Fill(current.Select(row => impact
+                ? new[] { row.GetProperty("name").ToString(), row.GetProperty("kind").ToString(),
+                    row.GetProperty("linked").ToString(), Seconds(row.GetProperty("peak")) }
+                : new[] { row.GetProperty("time").ToString(), ValueOrDash(row.GetProperty("number")), Seconds(row.GetProperty("total")) }));
+            panes.Visibility = message.Visibility = ShowIf(current.Length > 0);
+            empty.Visibility = ShowIf(current.Length == 0);
+            message.Text = impact ? $"{current.Length:N0} items   •   Peak extra time is not guaranteed time saved." :
+                $"{current.Length:N0} starts   •   Compare similar restarts and sign-ins.";
             if (current.Length > 0)
             {
                 int index = Math.Max(0, Array.FindIndex(current, item => Id(item) == select));
                 list.SelectedIndex = index;
                 if (select.HasValue) list.ScrollIntoView(list.SelectedItem);
+            }
+            else
+            {
+                empty.Children.Clear();
+                bool missing = _reportVersion == 0 || (impact ? _groups : _boots).Length == 0;
+                empty.Children.Add(RustyUi.Empty(impact ? "\uE945" : "\uE81C", missing
+                    ? (impact ? "No startup impacts loaded" : "No startup timings loaded") : "No matching events",
+                    missing ? $"Open or read a report with {(impact ? "event 101–103 observations" : "event 100 timings")} on Overview."
+                        : "Try another search or clear the filters."));
+                if (missing) empty.Children.Add(ActionButton("Go to Overview", () => { GoTo(0); return Task.CompletedTask; }));
             }
         }
         list.SelectionChanged += async (_, _) => await GuardAsync(async () =>
@@ -439,11 +529,13 @@ public sealed partial class MainWindow
 
     private StackPanel StartupDetails(JsonElement row, JsonElement data)
     {
-        var panel = Stack(Heading($"{row.GetProperty("time")} UTC"),
-            Body($"Event 100   •   {(Yes(row.GetProperty("logged")) ? "Log time only" : "Boot start")}   •   Record {ValueOrDash(row.GetProperty("record"))}\nStartup apps {ValueOrDash(row.GetProperty("apps"))}   •   Flagged {ValueOrDash(row.GetProperty("flagged"))}   •   Post-install {ValueOrDash(row.GetProperty("installed"))}"));
-        if (row.GetProperty("activity").GetString() is string activity) panel.Children.Add(Body($"Activity   {activity}"));
+        var panel = Stack(TitleText($"{row.GetProperty("time")} UTC"),
+            Note($"Event 100   •   {(Yes(row.GetProperty("logged")) ? "Log time only" : "Boot start")}   •   Record {ValueOrDash(row.GetProperty("record"))}"),
+            Facts(("Startup apps", ValueOrDash(row.GetProperty("apps"))), ("Flagged", ValueOrDash(row.GetProperty("flagged"))),
+                ("Post-install", ValueOrDash(row.GetProperty("installed")))));
+        if (row.GetProperty("activity").GetString() is string activity) panel.Children.Add(Note($"Activity   {activity}"));
         if (_boots.Length > 1)
-            panel.Children.Add(Line(ActionButton("Set baseline A", () =>
+            panel.Children.Add(RustyUi.Toolbar(ActionButton("Set baseline A", () =>
             {
                 _baseline = Id(row);
                 Notify($"Baseline set to {row.GetProperty("time")} UTC. Choose another startup as target B.");
@@ -455,28 +547,26 @@ public sealed partial class MainWindow
                 return Task.CompletedTask;
             })));
         var timings = data.GetProperty("phases").EnumerateArray().ToArray();
-        double max = timings.Max(t => t.GetProperty("ms").GetDouble());
-        panel.Children.Add(Heading("Recorded phases"));
-        panel.Children.Add(Body("Durations can overlap. Do not sum the subphases."));
-        foreach (var t in timings)
+        if (timings.Length > 0)
         {
-            var ms = t.GetProperty("ms");
-            string text = $"{t.GetProperty("name")}    {Millis(ms)}";
-            var meter = new ProgressBar { Maximum = Math.Max(1, max), Value = ms.GetDouble() };
-            AutomationProperties.SetName(meter, text);
-            panel.Children.Add(Body(text));
-            panel.Children.Add(meter);
+            double max = timings.Max(t => t.GetProperty("ms").GetDouble());
+            panel.Children.Add(Heading("Recorded phases"));
+            panel.Children.Add(Note("Durations can overlap. Do not sum the subphases."));
+            foreach (var t in timings)
+                panel.Children.Add(DurationBar(t.GetProperty("name").ToString(), t.GetProperty("ms"), max));
         }
+        else panel.Children.Add(Note("No phase timings were recorded for this startup."));
         Observations(panel, data.GetProperty("observations"), false);
         return panel;
     }
 
     private StackPanel ImpactDetails(JsonElement row, JsonElement data)
     {
-        var panel = Stack(Heading(row.GetProperty("name").ToString()),
-            Body($"{row.GetProperty("kind")}   •   Event {row.GetProperty("event")}\n{row.GetProperty("friendly")}   {row.GetProperty("publisher")}"),
-            Body($"Peak extra   {Millis(row.GetProperty("peak"))}\nMedian extra   {Seconds(row.GetProperty("median"))}\n{row.GetProperty("count")} observations   •   {row.GetProperty("linked")} distinct linked starts"),
-            Body("Windows reports degradation, not a diagnosis. Matching names can refer to different installations."));
+        var panel = Stack(TitleText(row.GetProperty("name").ToString()),
+            Note($"{row.GetProperty("kind")}   •   Event {row.GetProperty("event")}\n{row.GetProperty("friendly")}   {row.GetProperty("publisher")}"),
+            Facts(("Peak extra", Millis(row.GetProperty("peak"))), ("Median extra", Millis(row.GetProperty("median"))),
+                ("Observations", row.GetProperty("count").ToString()), ("Linked starts", row.GetProperty("linked").ToString())),
+            Note("Windows reports degradation, not a diagnosis. Matching names can refer to different installations."));
         Observations(panel, data, true);
         return panel;
     }
@@ -490,22 +580,27 @@ public sealed partial class MainWindow
             panel.Children.Add(Body("No impact events uniquely matched this startup."));
             return;
         }
-        var list = new ListView { MaxHeight = 176, ItemsSource = items.Select(i =>
-            $"{(link ? i.GetProperty("time") : i.GetProperty("name"))}   •   {Millis(i.GetProperty("extra"))} extra").ToArray() };
-        AutomationProperties.SetName(list, "Delay observations");
+        var list = new TimingList("Delay observations", new(link ? "Time · UTC" : "Name", 1.75, false),
+            new("Extra", 1)) { MaxHeight = 190 };
+        list.Fill(items.Select(i => new[] { i.GetProperty(link ? "time" : "name").ToString(), Millis(i.GetProperty("extra")) }));
         var detail = Stack();
         list.SelectionChanged += (_, _) =>
         {
             if (list.SelectedIndex < 0) return;
             var item = items[list.SelectedIndex];
             detail.Children.Clear();
-            detail.Children.Add(Body($"{item.GetProperty("name")}   •   {item.GetProperty("time")} UTC {(Yes(item.GetProperty("logged")) ? "(log time)" : "")}\nEvent {item.GetProperty("event")}   •   Record {ValueOrDash(item.GetProperty("record"))}\n{item.GetProperty("friendly")}\n{item.GetProperty("publisher")}   {item.GetProperty("version")}\nTotal {Millis(item.GetProperty("total"))}    Extra {Millis(item.GetProperty("extra"))}\n{item.GetProperty("evidence").GetString() ?? "No unique boot match"}"));
-            if (item.GetProperty("activity").GetString() is string activity) detail.Children.Add(Body($"Activity   {activity}"));
+            detail.Children.Add(TitleText(item.GetProperty("name").ToString()));
+            detail.Children.Add(Note($"{item.GetProperty("time")} UTC {(Yes(item.GetProperty("logged")) ? "(log time)" : "")}\nEvent {item.GetProperty("event")}   •   Record {ValueOrDash(item.GetProperty("record"))}"));
+            detail.Children.Add(Body($"{item.GetProperty("friendly")}\n{item.GetProperty("publisher")}   {item.GetProperty("version")}".Trim()));
+            detail.Children.Add(Facts(("Total", Millis(item.GetProperty("total"))), ("Extra", Millis(item.GetProperty("extra")))));
+            detail.Children.Add(Note(item.GetProperty("evidence").GetString() ?? "No unique boot match"));
+            if (item.GetProperty("activity").GetString() is string activity) detail.Children.Add(Note($"Activity   {activity}"));
             if (link && item.GetProperty("boot").ValueKind == JsonValueKind.Number)
                 detail.Children.Add(ActionButton("Inspect linked startup", () => InspectBoot(item.GetProperty("boot").GetInt32())));
         };
+        panel.Children.Add(list.Labels);
         panel.Children.Add(list);
-        panel.Children.Add(detail);
+        panel.Children.Add(RustyUi.Inset(detail));
         list.SelectedIndex = 0;
     }
 
@@ -515,15 +610,19 @@ public sealed partial class MainWindow
         var b = Choose("B  ·  Target");
         var mode = Choose("Measure", "Startup phases", "Linked peak extra time");
         var changed = new CheckBox { Content = "Only changed timings" };
-        var list = new ListView();
-        AutomationProperties.SetName(list, "Startup timing differences");
+        var list = new TimingList("Startup timing differences",
+            new("Timing", 1.75, false), new("A", 1), new("B", 1), new("B − A", 1.15));
         var details = new ScrollViewer();
-        var hint = Body("");
+        var hint = Note("");
         var swap = new Button { Content = "Swap" };
-        var selectors = Columns(a, b);
-        var filters = Line(mode, changed, swap);
-        var panes = Columns(list, details);
-        var view = Panel(Stack(selectors, filters, hint), panes);
+        var selectors = RustyUi.Pair(a, b, 645);
+        mode.MinWidth = 215;
+        mode.Header = null;
+        AutomationProperties.SetName(mode, "Measure");
+        var filters = RustyUi.Toolbar(mode, changed, swap);
+        var tools = Card(Stack(selectors, filters, hint));
+        var empty = Stack();
+        var (view, panes) = Workspace(tools, list, details, empty, 1.42);
         JsonElement[] rows = [];
         JsonElement comparison = default;
         bool setting = false;
@@ -532,13 +631,24 @@ public sealed partial class MainWindow
         {
             list.ItemsSource = null;
             details.Content = null;
+            panes.Visibility = empty.Visibility = Visibility.Collapsed;
             if (comparison.ValueKind != JsonValueKind.Object || mode.SelectedIndex < 0) return;
             rows = comparison.GetProperty(mode.SelectedIndex == 0 ? "phases" : "items").EnumerateArray()
                 .Where(row => changed.IsChecked != true || Number(row.GetProperty("a")) != Number(row.GetProperty("b"))).ToArray();
-            list.ItemsSource = rows.Select(row => $"{Change(row.GetProperty("delta"))}    {row.GetProperty("label")}").ToArray();
-            hint.Text = rows.Length == 0 ? "No matching differences or linked observations." :
-                "B minus A. Positive means slower. Missing readings are not zero; timings can overlap.";
-            if (rows.Length > 0) list.SelectedIndex = 0;
+            hint.Text = "B minus A. Positive means slower. Missing readings are not zero; timings can overlap.";
+            if (rows.Length == 0)
+            {
+                empty.Children.Clear();
+                empty.Children.Add(RustyUi.Empty("\uE8AB", "No matching differences",
+                    changed.IsChecked == true ? "Turn off “Only changed timings” to see all readings."
+                        : "Choose another pair of startups or a different measure."));
+                empty.Visibility = Visibility.Visible;
+                return;
+            }
+            panes.Visibility = Visibility.Visible;
+            list.Fill(rows.Select(row => new[] { row.GetProperty("label").ToString(), Seconds(row.GetProperty("a")),
+                Seconds(row.GetProperty("b")), Change(row.GetProperty("delta")) }));
+            list.SelectedIndex = 0;
         }
         async Task Compare()
         {
@@ -563,15 +673,16 @@ public sealed partial class MainWindow
         {
             if (list.SelectedIndex < 0 || list.SelectedIndex >= rows.Length) return;
             var r = rows[list.SelectedIndex];
-            var panel = Stack(Heading(r.GetProperty("label").ToString()),
-                Body($"Baseline A    {Millis(r.GetProperty("a"))}\nTarget B    {Millis(r.GetProperty("b"))}"),
-                Heading($"B − A    {Change(r.GetProperty("delta"))}"),
-                Body(Number(r.GetProperty("percent")) is double pct ? $"{pct:+0.0;-0.0;0.0}% relative to A" : "Relative change needs both timings and a nonzero baseline."));
-            if (r.TryGetProperty("field", out var field)) panel.Children.Add(Body($"Event 100   •   {field}"));
-            if (Number(r.GetProperty("delta")) is double delta) panel.Children.Add(Body($"Exact change    {delta:+#,0;-#,0;0} ms"));
+            double peak = Math.Max(Number(r.GetProperty("a")) ?? 0, Number(r.GetProperty("b")) ?? 0);
+            var panel = Stack(TitleText(r.GetProperty("label").ToString()),
+                DurationBar("Baseline A", r.GetProperty("a"), peak), DurationBar("Target B", r.GetProperty("b"), peak),
+                RustyUi.Badge($"B − A    {Change(r.GetProperty("delta"))}"),
+                Note(Number(r.GetProperty("percent")) is double pct ? $"{pct:+0.0;-0.0;0.0}% relative to A" : "Relative change needs both timings and a nonzero baseline."));
+            if (r.TryGetProperty("field", out var field)) panel.Children.Add(Note($"Event 100   •   {field}"));
+            if (Number(r.GetProperty("delta")) is double delta) panel.Children.Add(Facts(("Exact change", $"{delta:+#,0;-#,0;0} ms")));
             if (r.TryGetProperty("counts", out var counts))
             {
-                panel.Children.Add(Body($"Observations   •   A: {counts[0]}   B: {counts[1]}"));
+                panel.Children.Add(Facts(("Observations · A", counts[0].ToString()), ("Observations · B", counts[1].ToString())));
                 panel.Children.Add(ActionButton("Review all observations", () =>
                 {
                     _inspectGroup = r.GetProperty("group").GetInt32();
@@ -580,6 +691,7 @@ public sealed partial class MainWindow
                 }));
             }
             details.Content = Card(panel);
+            details.ChangeView(null, 0, null);
         };
         swap.Click += async (_, _) =>
         {
@@ -595,10 +707,15 @@ public sealed partial class MainWindow
         AddPage("Compare", "\uE8AB", view, async () =>
         {
             bool enabled = _boots.Length >= 2;
-            selectors.Visibility = filters.Visibility = panes.Visibility = ShowIf(enabled);
+            tools.Visibility = ShowIf(enabled);
+            panes.Visibility = Visibility.Collapsed;
+            empty.Visibility = ShowIf(!enabled);
             if (!enabled)
             {
-                hint.Text = "Open or read a history with at least two event 100 records on Overview.";
+                empty.Children.Clear();
+                empty.Children.Add(RustyUi.Empty("\uE8AB", "Two startups are needed",
+                    "Open or read a history with at least two event 100 records on Overview."));
+                empty.Children.Add(ActionButton("Go to Overview", () => { GoTo(0); return Task.CompletedTask; }));
                 return;
             }
             setting = true;
